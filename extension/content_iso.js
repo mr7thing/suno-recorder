@@ -183,6 +183,52 @@
       : '页面的歌词默认是折叠的：请先在页面上点「More」展开全部歌词，再点「刷新抓取」。';
   }
 
+  // 删掉括号里的音乐注释：Suno 常用 (…)/（…） 标唱法，中英文、全半角都认，支持嵌套
+  const ANNO_ONE = /[（(][^（）()]*[）)]/g;
+  function stripAnnotations(src) {
+    const raw = String(src == null ? '' : src);
+    let removed = 0;
+    const kept = [];
+    for (const line of raw.split(/\r?\n/)) {
+      let t = line;
+      // 一行里可能有多层嵌套，多跑几轮
+      for (let i = 0; i < 8; i++) {
+        let hit = 0;
+        t = t.replace(ANNO_ONE, () => { hit++; return ''; });
+        removed += hit;
+        if (!hit) break;
+      }
+      // 整行只有注释的，直接丢掉这行（不额外制造空行）
+      if (!t.trim() && line.trim()) continue;
+      t = t.replace(/[ \t]{2,}/g, ' ')
+        .replace(/[ \t]+([,，.。!！?？;；:：])/g, '$1')
+        // 中文行里括号拿走后留下的空格也去掉
+        .replace(/([\u4e00-\u9fff])[ \t]+([\u4e00-\u9fff])/g, '$1$2')
+        .trim();
+      kept.push(t);
+    }
+    return { text: tidyLyrics(kept.join('\n')), removed };
+  }
+
+  function applyStripAnno() {
+    const cur = ui.lyricsText.value || '';
+    if (!cur.trim()) {
+      ui.lyricsHint.textContent = '还没有歌词可处理';
+      ui.lyricsHint.classList.add('warn');
+      return;
+    }
+    const { text, removed } = stripAnnotations(cur);
+    if (!removed) {
+      ui.lyricsHint.textContent = '没找到括号注释';
+      ui.lyricsHint.classList.remove('warn');
+      return;
+    }
+    ui.lyricsText.value = text;
+    markLyricsDirty(true);
+    const lines = text.split('\n').filter((x) => x.trim()).length;
+    ui.lyricsHint.textContent = `已去注释 ${removed} 处 · ${text.length} 字 / ${lines} 行 · 保存用这份`;
+  }
+
   // 手改状态：标黄 + 显示"还原"
   function markLyricsDirty(on) {
     state.lyricsDirty = !!on;
@@ -959,9 +1005,10 @@
       .status.ok { color: #0d9488; }
 
       .lyricsbox { padding: 0 10px 8px; }
-      .lyricshdr { display: flex; align-items: center; gap: 6px; padding: 0 2px 4px; }
+      .lyricshdr { display: flex; align-items: center; gap: 6px; padding: 0 2px 4px; flex-wrap: wrap; row-gap: 4px; }
+      .lyricshdr button { flex: none; }
       .lyricslabel { font-size: 10px; font-weight: 600; color: #64748b; letter-spacing: .04em; }
-      .lyricshint { font-size: 10px; color: #94a3b8; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .lyricshint { font-size: 10px; color: #94a3b8; flex: 1 1 70px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .lyricshint.warn { color: #d97706; }
       .lyricstext {
         font-family: inherit; font-size: 10px; line-height: 1.5; color: #475569;
@@ -1028,8 +1075,9 @@
           <div class="lyricshdr">
             <span class="lyricslabel">歌词</span>
             <span class="lyricshint">抓取中…</span>
+            <button class="ghost mini stripAnno" title="删掉歌词里括号包住的音乐注释（含中英文、全半角括号）">去注释</button>
             <button class="ghost mini resetLyrics" title="丢掉手改，重新抓一遍" style="display:none">还原</button>
-            <button class="ghost mini refetchLyrics" title="重新抓取页面上的歌词">刷新抓取</button>
+            <button class="ghost mini refetchLyrics" title="重新抓取页面上的歌词">刷新</button>
           </div>
           <textarea class="lyricstext" spellcheck="false" placeholder="抓到的歌词会显示在这里，可以直接改"></textarea>
           <div class="lyricstip">页面的歌词默认是折叠的：请先在页面上点「More」展开全部歌词，再点「刷新抓取」。</div>
@@ -1063,6 +1111,7 @@
     lyricsHint: shadow.querySelector('.lyricshint'),
     refetchLyrics: shadow.querySelector('.refetchLyrics'),
     resetLyrics: shadow.querySelector('.resetLyrics'),
+    stripAnno: shadow.querySelector('.stripAnno'),
     lyricsTip: shadow.querySelector('.lyricstip'),
   };
 
@@ -1177,6 +1226,10 @@
     e.stopPropagation();
     markLyricsDirty(false);
     refetchLyrics();
+  });
+  ui.stripAnno.addEventListener('click', (e) => {
+    e.stopPropagation();
+    applyStripAnno();
   });
   ui.lyricsText.addEventListener('input', () => {
     markLyricsDirty(true);
