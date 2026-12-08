@@ -157,6 +157,7 @@
       ui.lyricsText.placeholder = '没抓到歌词 · 展开页面歌词后点刷新，也可以自己贴进来';
       ui.lyricsHint.textContent = '没抓到歌词';
       ui.lyricsHint.classList.add('warn');
+      setLyricsTip(true);
       return;
     }
     ui.lyricsText.value = t;
@@ -165,10 +166,21 @@
     if (state.lyricsCollapsed) {
       ui.lyricsHint.textContent = `${t.length} 字 · 页面没展开，点「刷新抓取」`;
       ui.lyricsHint.classList.add('warn');
+      setLyricsTip(true);
     } else {
       ui.lyricsHint.textContent = `${t.length} 字 / ${lines} 行 · 可直接改`;
       ui.lyricsHint.classList.remove('warn');
+      setLyricsTip(false);
     }
+  }
+
+  // 底部那行说明：折叠态标黄，正常态灰色常驻
+  function setLyricsTip(warn) {
+    if (!ui.lyricsTip) return;
+    ui.lyricsTip.classList.toggle('warn', !!warn);
+    ui.lyricsTip.textContent = warn
+      ? '歌词还没展开全部：请先在页面上点「More」展开全文，再点「刷新抓取」。'
+      : '页面的歌词默认是折叠的：请先在页面上点「More」展开全部歌词，再点「刷新抓取」。';
   }
 
   // 手改状态：标黄 + 显示"还原"
@@ -960,6 +972,11 @@
       }
       .lyricstext:focus { border-color: #6366f1; background: #fff; box-shadow: 0 0 0 3px rgba(99,102,241,.1); }
       .lyricstext.dirty { border-color: #fbbf24; background: #fffbeb; }
+      .lyricstip {
+        font-size: 10px; line-height: 1.5; color: #94a3b8;
+        padding: 4px 2px 0;
+      }
+      .lyricstip.warn { color: #d97706; }
 
       .actions { display: flex; gap: 8px; padding: 0 10px 10px; }
       button.primary {
@@ -1015,6 +1032,7 @@
             <button class="ghost mini refetchLyrics" title="重新抓取页面上的歌词">刷新抓取</button>
           </div>
           <textarea class="lyricstext" spellcheck="false" placeholder="抓到的歌词会显示在这里，可以直接改"></textarea>
+          <div class="lyricstip">页面的歌词默认是折叠的：请先在页面上点「More」展开全部歌词，再点「刷新抓取」。</div>
         </div>
         <div class="status">就绪</div>
         <div class="actions">
@@ -1045,6 +1063,7 @@
     lyricsHint: shadow.querySelector('.lyricshint'),
     refetchLyrics: shadow.querySelector('.refetchLyrics'),
     resetLyrics: shadow.querySelector('.resetLyrics'),
+    lyricsTip: shadow.querySelector('.lyricstip'),
   };
 
   // ---------- 位置与展开状态 ----------
