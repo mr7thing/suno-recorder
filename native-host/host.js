@@ -13,6 +13,10 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 
+// 复用扩展里那份 ID3 写入器（把歌词写成标准 USLT 帧）
+let ID3 = null;
+try { require('../extension/id3.js'); ID3 = global.SunoID3 || null; } catch { ID3 = null; }
+
 // ---------- FFmpeg 定位 ----------
 const FFMPEG_CANDIDATES = [
   'C:\\workapp\\ffmpeg\\bin\\ffmpeg.exe',
@@ -70,7 +74,7 @@ function readMessages(onMessage) {
 // ==================================================================
 // 转换流程: dataUrl → temp.webm → ffmpeg → OUT_DIR/xxx.mp3
 // ==================================================================
-async function convert({ dataUrl, mimeType, metadata = {} }) {
+async function convert({ dataUrl, mimeType, metadata = {}, coverDataUrl }) {
   const b64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
   const webmBuf = Buffer.from(b64, 'base64');
   if (webmBuf.length === 0) throw new Error('empty audio payload');
@@ -78,24 +82,59 @@ async function convert({ dataUrl, mimeType, metadata = {} }) {
   fs.mkdirSync(OUT_DIR, { recursive: true });
   const name = sanitize(metadata.title) || timestamp();
   const outPath = uniquePath(path.join(OUT_DIR, name + '.mp3'));
-  const tmpWebm = path.join(os.tmpdir(), 'suno-rec-' + Date.now() + '.webm');
+  const ext = pickExt(mimeType);
+  const tmpWebm = path.join(os.tmpdir(), 'suno-rec-' + Date.now() + '.' + ext);
 
   fs.writeFileSync(tmpWebm, webmBuf);
   sendMessage({ type: 'progress', message: `转码中 ${fmtMB(webmBuf.length)}…` });
 
-  await runFfmpeg(tmpWebm, outPath, metadata);
+  // 封面：写入临时文件，嵌入 ID3 APIC
+  let coverPath = null;
+  if (coverDataUrl) {
+    try {
+      const cb64 = coverDataUrl.slice(coverDataUrl.indexOf(',') + 1);
+      const cbuf = Buffer.from(cb64, 'base64');
+      if (cbuf.length > 1024) {
+        coverPath = path.join(os.tmpdir(), 'suno-cover-' + Date.now() + '.jpg');
+        fs.writeFileSync(coverPath, cbuf);
+      }
+    } catch { coverPath = null; }
+  }
+
+  await runFfmpeg(tmpWebm, outPath, metadata, coverPath);
   fs.unlinkSync(tmpWebm);
+  if (coverPath) { try { fs.unlinkSync(coverPath); } catch { /* ignore */ } }
 
   sendMessage({ type: 'done', path: outPath, size: fs.statSync(outPath).size });
 }
 
-function runFfmpeg(input, output, meta) {
+function pickExt(mime = '') {
+  const m = String(mime || '').toLowerCase();
+  if (m.includes('mpeg') || m.includes('mp3')) return 'mp3';
+  if (m.includes('mp4') || m.includes('m4a') || m.includes('aac')) return 'm4a';
+  if (m.includes('wav')) return 'wav';
+  return 'webm';
+}
+
+function runFfmpeg(input, output, meta, coverPath) {
   return new Promise((resolve, reject) => {
-    const args = [
-      '-y', '-i', input,
-      '-c:a', 'libmp3lame', '-b:a', '320k',
-      '-id3v2_version', '3',
-    ];
+    const srcIsMp3 = path.extname(input).toLowerCase() === '.mp3';
+    const args = ['-y', '-i', input];
+
+    if (coverPath) {
+      args.push('-i', coverPath,
+        '-map', '0:a:0', '-map', '1:v:0',
+        '-c:v', 'copy', '-disposition:v', 'attached_pic',
+        '-metadata:s:v', 'title=Album cover',
+        '-metadata:s:v', 'comment=Cover (front)');
+    } else {
+      args.push('-map', '0:a:0');
+    }
+
+    if (srcIsMp3) args.push('-c:a', 'copy');
+    else args.push('-c:a', 'libmp3lame', '-b:a', '320k');
+
+    args.push('-id3v2_version', '3');
 
     // 标准 ID3 帧
     if (meta.title) args.push('-metadata', `title=${meta.title}`);
@@ -126,8 +165,19 @@ function runFfmpeg(input, output, meta) {
 
     ff.on('close', (code) => {
       clearTimeout(killer);
-      if (code === 0) resolve();
-      else reject(new Error(`ffmpeg 退出码 ${code}: ${err.slice(-400)}`));
+      if (code !== 0) {
+        reject(new Error(`ffmpeg 退出码 ${code}: ${err.slice(-400)}`));
+        return;
+      }
+      // ffmpeg 的 lyrics= 可能落成 TXXX，这里再补一个标准 USLT
+      if (meta.lyrics && ID3) {
+        try {
+          const buf = fs.readFileSync(output);
+          const patched = ID3.injectLyrics(new Uint8Array(buf), meta.lyrics);
+          fs.writeFileSync(output, Buffer.from(patched));
+        } catch { /* 注入失败就保留 ffmpeg 的结果 */ }
+      }
+      resolve();
     });
   });
 }
@@ -182,7 +232,12 @@ process.stdin.on('end', () => { stdinEnded = true; maybeExit(); });
 readMessages((msg) => {
   switch (msg?.type) {
     case 'convert_start':
-      session = { metadata: msg.metadata || {}, mimeType: msg.mimeType, chunks: [] };
+      session = {
+        metadata: msg.metadata || {},
+        mimeType: msg.mimeType,
+        coverDataUrl: msg.coverDataUrl || null,
+        chunks: [],
+      };
       sendMessage({ type: 'chunk_ack' });
       break;
 
@@ -196,10 +251,10 @@ readMessages((msg) => {
     case 'convert_end':
       if (session) {
         const dataUrl = session.chunks.join('');
-        const metadata = session.metadata;
+        const { metadata, mimeType, coverDataUrl } = session;
         session = null;
         jobs++;
-        convert({ dataUrl, metadata })
+        convert({ dataUrl, mimeType, metadata, coverDataUrl })
           .catch((e) => sendMessage({ type: 'error', message: e.message }))
           .finally(() => { jobs--; maybeExit(); });
       }

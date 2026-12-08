@@ -1,17 +1,30 @@
 {
   "manifest_version": 3,
   "name": "Suno Recorder",
-  "version": "0.5.0",
-  "description": "在 Suno 歌曲页面一键播放+录制，ffmpeg.wasm 浏览器内转 MP3。",
+  "version": "0.7.5",
+  "description": "Suno 歌曲页边播边录成 MP3，自动带封面与歌词；保存前可改歌名、换封面。",
   "permissions": ["downloads", "activeTab", "scripting", "nativeMessaging", "notifications", "offscreen"],
-  "host_permissions": ["https://*.suno.com/*", "https://suno.com/*"],
+  "host_permissions": [
+    "https://*.suno.com/*",
+    "https://suno.com/*",
+    "https://studio-api.prod.suno.com/*",
+    "https://*.suno.ai/*",
+    "https://*.cloudfront.net/*"
+  ],
   "background": { "service_worker": "background.js" },
   "action": {
-    "default_title": "点此注入/重新注入录制按钮",
+    "default_title": "注入/重新注入录制按钮（探针 + UI）",
     "default_icon": "icon.png"
   },
   "icons": { "128": "icon.png" },
   "content_scripts": [
+    {
+      "matches": ["https://*.suno.com/*", "https://suno.com/*"],
+      "js": ["page_probe.js"],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": false
+    },
     {
       "matches": ["https://*.suno.com/*", "https://suno.com/*"],
       "js": ["content_iso.js"],
