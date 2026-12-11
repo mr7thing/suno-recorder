@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Suno Recorder",
-  "version": "0.7.7",
+  "version": "0.7.8",
   "description": "Suno 歌曲页边播边录成 MP3，自动带封面与歌词；保存前可改歌名、换封面。",
   "permissions": ["downloads", "activeTab", "scripting", "nativeMessaging", "notifications", "offscreen"],
   "host_permissions": [

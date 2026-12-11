@@ -183,50 +183,78 @@
       : '页面的歌词默认是折叠的：请先在页面上点「More」展开全部歌词，再点「刷新抓取」。';
   }
 
-  // 删掉括号里的音乐注释：Suno 常用 (…)/（…） 标唱法，中英文、全半角都认，支持嵌套
-  const ANNO_ONE = /[（(][^（）()]*[）)]/g;
-  function stripAnnotations(src) {
+  // 三条清理规则：小括号注释 / 方括号内容 / 空行，各自一个按钮手动触发
+  const ANNO_PAREN = /[（(][^（）()]*[）)]/g;
+  const ANNO_BRACKET = /[【\[][^【\[\]】]*[】\]]/g;
+
+  function cleanupLine(ln) {
+    return ln.replace(/[ \t]{2,}/g, ' ')
+      .replace(/[ \t]+([,，.。!！?？;；:：])/g, '$1')
+      // 中文句子里被拿走注释后留下的空格也去掉
+      .replace(/([\u4e00-\u9fff])[ \t]+([\u4e00-\u9fff])/g, '$1$2')
+      .trim();
+  }
+
+  // 逐行套正则，支持嵌套；整行只剩空白的顺手把这行丢掉
+  function stripByRule(src, re) {
     const raw = String(src == null ? '' : src);
     let removed = 0;
     const kept = [];
     for (const line of raw.split(/\r?\n/)) {
       let t = line;
-      // 一行里可能有多层嵌套，多跑几轮
       for (let i = 0; i < 8; i++) {
         let hit = 0;
-        t = t.replace(ANNO_ONE, () => { hit++; return ''; });
+        t = t.replace(re, () => { hit++; return ''; });
         removed += hit;
         if (!hit) break;
       }
-      // 整行只有注释的，直接丢掉这行（不额外制造空行）
       if (!t.trim() && line.trim()) continue;
-      t = t.replace(/[ \t]{2,}/g, ' ')
-        .replace(/[ \t]+([,，.。!！?？;；:：])/g, '$1')
-        // 中文行里括号拿走后留下的空格也去掉
-        .replace(/([\u4e00-\u9fff])[ \t]+([\u4e00-\u9fff])/g, '$1$2')
-        .trim();
-      kept.push(t);
+      kept.push(cleanupLine(t));
     }
     return { text: tidyLyrics(kept.join('\n')), removed };
   }
 
-  function applyStripAnno() {
+  function stripAnnotations(src) {
+    return stripByRule(src, ANNO_PAREN);
+  }
+
+  function stripBrackets(src) {
+    return stripByRule(src, ANNO_BRACKET);
+  }
+
+  // 干掉所有空行（段落之间的空行也不留）
+  function dropBlankLines(src) {
+    const raw = String(src == null ? '' : src);
+    const lines = raw.split(/\r?\n/);
+    const kept = lines.filter((ln) => ln.trim() !== '');
+    return { text: tidyLyrics(kept.map(cleanupLine).join('\n')), removed: lines.length - kept.length };
+  }
+
+  const STRIP_LABEL = {
+    paren: '括号注释',
+    bracket: '方括号内容',
+    blank: '空行',
+  };
+
+  function applyStrip(kind) {
     const cur = ui.lyricsText.value || '';
     if (!cur.trim()) {
       ui.lyricsHint.textContent = '还没有歌词可处理';
       ui.lyricsHint.classList.add('warn');
       return;
     }
-    const { text, removed } = stripAnnotations(cur);
-    if (!removed) {
-      ui.lyricsHint.textContent = '没找到括号注释';
+    const res = kind === 'paren' ? stripAnnotations(cur)
+      : kind === 'bracket' ? stripBrackets(cur)
+        : dropBlankLines(cur);
+    if (!res.removed) {
+      ui.lyricsHint.textContent = `没找到${STRIP_LABEL[kind] || '可删内容'}`;
       ui.lyricsHint.classList.remove('warn');
       return;
     }
-    ui.lyricsText.value = text;
+    ui.lyricsText.value = res.text;
     markLyricsDirty(true);
-    const lines = text.split('\n').filter((x) => x.trim()).length;
-    ui.lyricsHint.textContent = `已去注释 ${removed} 处 · ${text.length} 字 / ${lines} 行 · 保存用这份`;
+    const lines = res.text.split('\n').filter((x) => x.trim()).length;
+    ui.lyricsHint.textContent = `已去${STRIP_LABEL[kind]} ${res.removed} 处 · ${res.text.length} 字 / ${lines} 行 · 保存用这份`;
   }
 
   // 手改状态：标黄 + 显示"还原"
@@ -1024,6 +1052,7 @@
         padding: 4px 2px 0;
       }
       .lyricstip.warn { color: #d97706; }
+      .lyricbar { display: flex; gap: 6px; padding: 6px 0 0; flex-wrap: wrap; }
 
       .actions { display: flex; gap: 8px; padding: 0 10px 10px; }
       button.primary {
@@ -1075,11 +1104,15 @@
           <div class="lyricshdr">
             <span class="lyricslabel">歌词</span>
             <span class="lyricshint">抓取中…</span>
-            <button class="ghost mini stripAnno" title="删掉歌词里括号包住的音乐注释（含中英文、全半角括号）">去注释</button>
             <button class="ghost mini resetLyrics" title="丢掉手改，重新抓一遍" style="display:none">还原</button>
             <button class="ghost mini refetchLyrics" title="重新抓取页面上的歌词">刷新</button>
           </div>
           <textarea class="lyricstext" spellcheck="false" placeholder="抓到的歌词会显示在这里，可以直接改"></textarea>
+          <div class="lyricbar">
+            <button class="ghost mini stripParen" title="删掉小括号里的注释：(whispered)、（轻声）">去( )</button>
+            <button class="ghost mini stripBracket" title="删掉方括号里的内容，包括 [Verse 1] 这类段落标记">去[ ]</button>
+            <button class="ghost mini stripBlank" title="删掉所有空行">去空行</button>
+          </div>
           <div class="lyricstip">页面的歌词默认是折叠的：请先在页面上点「More」展开全部歌词，再点「刷新抓取」。</div>
         </div>
         <div class="status">就绪</div>
@@ -1111,7 +1144,9 @@
     lyricsHint: shadow.querySelector('.lyricshint'),
     refetchLyrics: shadow.querySelector('.refetchLyrics'),
     resetLyrics: shadow.querySelector('.resetLyrics'),
-    stripAnno: shadow.querySelector('.stripAnno'),
+    stripParen: shadow.querySelector('.stripParen'),
+    stripBracket: shadow.querySelector('.stripBracket'),
+    stripBlank: shadow.querySelector('.stripBlank'),
     lyricsTip: shadow.querySelector('.lyricstip'),
   };
 
@@ -1227,9 +1262,17 @@
     markLyricsDirty(false);
     refetchLyrics();
   });
-  ui.stripAnno.addEventListener('click', (e) => {
+  ui.stripParen.addEventListener('click', (e) => {
     e.stopPropagation();
-    applyStripAnno();
+    applyStrip('paren');
+  });
+  ui.stripBracket.addEventListener('click', (e) => {
+    e.stopPropagation();
+    applyStrip('bracket');
+  });
+  ui.stripBlank.addEventListener('click', (e) => {
+    e.stopPropagation();
+    applyStrip('blank');
   });
   ui.lyricsText.addEventListener('input', () => {
     markLyricsDirty(true);
